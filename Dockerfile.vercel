@@ -1,0 +1,49 @@
+FROM php:8.3-apache
+
+# Install dependencies and PHP extensions (PostgreSQL/Supabase, MySQL, GD, OPcache)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq-dev \
+    libpng-dev \
+    libjpeg62-turbo-dev \
+    libwebp-dev \
+    && docker-php-ext-configure gd --with-jpeg --with-webp \
+    && docker-php-ext-install -j$(nproc) pdo pdo_pgsql pdo_mysql gd opcache \
+    && rm -rf /var/lib/apt/lists/*
+
+# Enable Apache modules
+RUN a2enmod rewrite headers
+
+# Embed rewrite & security rules directly in Apache config (works even if .htaccess is not uploaded)
+RUN printf '%s\n' \
+    '<Directory /var/www/html>' \
+    '    Options -Indexes +FollowSymLinks' \
+    '    AllowOverride All' \
+    '    Require all granted' \
+    '    RewriteEngine On' \
+    '    RewriteRule ^(config|core|models|controllers|views)/ - [F,L]' \
+    '    RewriteRule ^database.*\.sql$ - [F,L]' \
+    '    RewriteRule ^(README\.md|Dockerfile\.vercel|vercel\.json|\.dockerignore)$ - [F,L]' \
+    '    RewriteCond %{REQUEST_FILENAME} -f [OR]' \
+    '    RewriteCond %{REQUEST_FILENAME} -d' \
+    '    RewriteRule ^ - [L]' \
+    '    RewriteRule ^(.*)$ index.php?route=$1 [QSA,L]' \
+    '</Directory>' \
+    > /etc/apache2/conf-available/bikers-app.conf \
+    && a2enconf bikers-app
+
+# PHP runtime configuration
+RUN { \
+    echo 'upload_max_filesize=4M'; \
+    echo 'post_max_size=6M'; \
+    echo 'date.timezone=Asia/Jakarta'; \
+    } > /usr/local/etc/php/conf.d/app.ini
+
+WORKDIR /var/www/html
+COPY . /var/www/html/
+
+RUN rm -f /var/www/html/database*.sql /var/www/html/vercel.json /var/www/html/Dockerfile.vercel /var/www/html/.dockerignore /var/www/html/README.md \
+    && chown -R www-data:www-data /var/www/html/public/uploads
+
+EXPOSE 80
+
+CMD ["sh", "-c", "PORT=${PORT:-80}; printf 'Listen %s\n' \"$PORT\" > /etc/apache2/ports.conf; sed -i \"s/<VirtualHost \\*:[0-9]*>/<VirtualHost *:${PORT}>/\" /etc/apache2/sites-available/000-default.conf; exec apache2-foreground"]
